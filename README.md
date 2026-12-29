@@ -2,7 +2,7 @@
 
 **Outil de surveillance réseau et de défense automatisée pour PME africaines sans SOC.**
 
-Développé dans le cadre du cursus *Licence Professionnelle Cybersécurité* à l'iPNet Institute of Technology (Lomé, Togo) — Sprint J4–J6, supervisé par M. SHABAN et M. AHOUNDA.
+Développé dans le cadre du cursus *Licence Professionnelle Cybersécurité* à l'iPNet Institute of Technology (Lomé, Togo) — Sprint J4–J6, supervisé par M. SHABAN.
 
 ---
 
@@ -175,8 +175,8 @@ NetSentinel est conçu pour surveiller **uniquement les réseaux dont vous êtes
 ## 👨‍💻 Auteur
 
 **Elpidio Alexis AMOUSSOU**  
-Étudiant en Première année de  Licence Professionnelle Cybersécurité — iPNet Institute of Technology, Lomé, Togo  
-Superviseurs : M. SHABAN 
+Étudiant en première année (L1) de Licence Professionnelle Cybersécurité — iPNet Institute of Technology, Lomé, Togo  
+Superviseur : M. SHABAN 
 
 [![GitHub](https://img.shields.io/badge/GitHub-elpidio--alex-181717?logo=github)](https://github.com/elpidio-alex)
 
