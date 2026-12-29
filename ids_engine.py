@@ -16,6 +16,7 @@ Email : amoussouelpidioalexis@gmail.com
 # dans history_log, puis transmise à la GUI.
 # =============================================================
 
+import ipaddress
 import time
 from collections import defaultdict, deque
 from datetime import datetime
@@ -23,6 +24,27 @@ from datetime import datetime
 from config import CONFIG
 from db import executer_requete
 from history_log import logger_alerte
+
+
+def _est_ouverture_tcp(flags):
+    """
+    True pour un paquet qui ouvre ou sonde une connexion : SYN sans ACK,
+    mais aussi les scans furtifs FIN, NULL et Xmas. Les réponses (ACK ou
+    RST) sont exclues : elles viennent de la machine contactée.
+    """
+    return flags is not None and "A" not in flags and "R" not in flags
+
+
+def _est_sortant(ip_source, ip_destination):
+    """True si le paquet va du réseau local vers une adresse publique."""
+    try:
+        source = ipaddress.ip_address(ip_source)
+        destination = ipaddress.ip_address(ip_destination)
+    except ValueError:
+        return False
+    if destination.is_multicast or not destination.is_global:
+        return False
+    return source.is_private or ip_source in CONFIG["defense"]["whitelist_automatique"]
 
 
 class MoteurIDS:
@@ -35,6 +57,10 @@ class MoteurIDS:
         moteur.analyser_paquet(paquet_info)   # appelé pour chaque paquet
         alertes = moteur.recuperer_alertes_recentes()
     """
+
+    # Une même menace n'est signalée qu'une fois par minute : un scan de
+    # 65 000 ports ne doit pas noyer l'écran sous des milliers d'alertes
+    DELAI_ENTRE_ALERTES = 60
 
     def __init__(self, session_id):
         self.session_id = session_id
@@ -61,6 +87,9 @@ class MoteurIDS:
         # Alertes générées durant la session (cache local, en plus de la BDD)
         self._alertes_recentes = deque(maxlen=100)
 
+        # Dernier signalement de chaque menace, pour DELAI_ENTRE_ALERTES
+        self._derniere_alerte = {}
+
     # ─────────────────────────────────────────────────────────
     # Point d'entrée principal
     # ─────────────────────────────────────────────────────────
@@ -82,6 +111,15 @@ class MoteurIDS:
     # ─────────────────────────────────────────────────────────
     def _detecter_scan_ports(self, info):
         if info["port_destination"] is None:
+            return
+
+        # Une réponse arrive sur un port éphémère différent à chaque
+        # échange : la compter ferait passer un serveur pour un scanner.
+        if info["protocole"] == "tcp":
+            if not _est_ouverture_tcp(info["flags_tcp"]):
+                return
+        elif (info.get("port_source") or 0) in range(1, 1024) \
+                and info["port_destination"] >= 1024:
             return
 
         ip_source = info["ip_source"]
@@ -122,7 +160,9 @@ class MoteurIDS:
             return
 
         # Une tentative = paquet avec flag SYN (nouvelle connexion)
-        if info["flags_tcp"] is None or "S" not in info["flags_tcp"]:
+        # sans ACK (sinon c'est la réponse du serveur)
+        flags = info["flags_tcp"]
+        if not flags or "S" not in flags or "A" in flags:
             return
 
         cle = (info["ip_source"], info["port_destination"])
@@ -143,7 +183,8 @@ class MoteurIDS:
                     f"{len(historique)} tentatives de connexion vers le port "
                     f"{info['port_destination']} en {self.fenetre_brute_force}s "
                     f"depuis {info['ip_source']}"
-                )
+                ),
+                port=info["port_destination"]
             )
             historique.clear()
 
@@ -154,6 +195,9 @@ class MoteurIDS:
     # ─────────────────────────────────────────────────────────
     def _detecter_exfiltration(self, info):
         ip_destination = info["ip_destination"]
+        # Un téléchargement (paquets entrants) n'est pas une fuite
+        if not _est_sortant(info["ip_source"], ip_destination):
+            return
         taille_mo = info["taille"] / (1024 * 1024)
 
         self._volume_sortant_par_ip[ip_destination] += taille_mo
@@ -173,12 +217,20 @@ class MoteurIDS:
     # ─────────────────────────────────────────────────────────
     # Création et journalisation des alertes
     # ─────────────────────────────────────────────────────────
-    def _creer_alerte(self, ip_source, type_menace, criticite, details):
+    def _creer_alerte(self, ip_source, type_menace, criticite, details, port=None):
         """
         Enregistre une alerte en base (table alerts, liée à la session),
         la journalise dans history_log (visible dans HistoryView), et
-        l'ajoute au cache local pour affichage temps réel.
+        l'ajoute au cache local pour affichage temps réel. Retourne None
+        si la même menace vient déjà d'être signalée.
         """
+        cle = (ip_source, type_menace, port)
+        maintenant = time.monotonic()
+        precedente = self._derniere_alerte.get(cle)
+        if precedente is not None and maintenant - precedente < self.DELAI_ENTRE_ALERTES:
+            return None
+        self._derniere_alerte[cle] = maintenant
+
         executer_requete(
             """INSERT INTO alerts (session_id, ip_source, type_menace, criticite, details)
                VALUES (%s, %s, %s, %s, %s)""",

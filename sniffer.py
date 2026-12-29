@@ -18,7 +18,7 @@ Email : amoussouelpidioalexis@gmail.com
 import threading
 import queue
 from datetime import datetime
-from scapy.all import sniff, IP, TCP, UDP, get_if_list
+from scapy.all import sniff, IP, IPv6, TCP, UDP, get_if_list
 
 
 class Sniffer:
@@ -44,6 +44,7 @@ class Sniffer:
         self.file_paquets = queue.Queue()
         self._thread = None
         self._en_cours = threading.Event()
+        self.erreur = None  # message si la capture n'a pas pu démarrer
 
     def _traiter_paquet(self, paquet):
         """
@@ -52,13 +53,17 @@ class Sniffer:
         dans la file — jamais de traitement lourd ici (le thread
         de capture doit rester rapide pour ne rater aucun paquet).
         """
-        if not paquet.haslayer(IP):
+        if paquet.haslayer(IP):
+            couche_ip = paquet[IP]
+        elif paquet.haslayer(IPv6):
+            couche_ip = paquet[IPv6]
+        else:
             return
 
         info = {
             "horodatage": datetime.now(),
-            "ip_source": paquet[IP].src,
-            "ip_destination": paquet[IP].dst,
+            "ip_source": couche_ip.src,
+            "ip_destination": couche_ip.dst,
             "taille": len(paquet),
             "protocole": None,
             "port_source": None,
@@ -86,12 +91,19 @@ class Sniffer:
         bloquant, donc on utilise stop_filter pour pouvoir
         l'arrêter proprement via l'Event _en_cours.
         """
-        sniff(
-            iface=self.interface,
-            prn=self._traiter_paquet,
-            store=False,
-            stop_filter=lambda pkt: not self._en_cours.is_set()
-        )
+        try:
+            sniff(
+                iface=self.interface,
+                prn=self._traiter_paquet,
+                store=False,
+                stop_filter=lambda pkt: not self._en_cours.is_set()
+            )
+        except Exception as e:
+            # Npcap absent, droits insuffisants, interface invalide...
+            # Sans ceci, l'écran afficherait « En cours » sans rien capturer.
+            self.erreur = str(e) or type(e).__name__
+        finally:
+            self._en_cours.clear()
 
     def demarrer(self):
         """Démarre la capture dans un thread daemon séparé."""
