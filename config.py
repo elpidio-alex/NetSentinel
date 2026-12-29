@@ -21,10 +21,10 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 # ── Chargement des variables d'environnement (.env) ─────────
-load_dotenv()
+BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(BASE_DIR / ".env")
 
 # ── Chemin du fichier de configuration ──────────────────────
-BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
 
 
@@ -61,7 +61,7 @@ def _obtenir_passerelle_par_defaut():
     try:
         resultat = subprocess.run(
             ["route", "print", "0.0.0.0"],
-            capture_output=True, text=True, timeout=5
+            capture_output=True, text=True, errors="replace", timeout=5
         )
         for ligne in resultat.stdout.splitlines():
             if "0.0.0.0" in ligne:
@@ -89,8 +89,11 @@ def _resoudre_whitelist(config):
     ip_locale = _obtenir_ip_locale()
     passerelle = _obtenir_passerelle_par_defaut()
     ip_mysql = config["database"]["host"]
-    if ip_mysql == "localhost":
-        ip_mysql = "127.0.0.1"
+    try:
+        # Une whitelist ne compare que des IP : on résout le nom d'hôte
+        ip_mysql = socket.gethostbyname(ip_mysql)
+    except OSError:
+        pass
 
     for entree in whitelist_brute:
         if entree == "ip_locale_auto":
@@ -114,21 +117,74 @@ def _resoudre_whitelist(config):
     return whitelist_finale
 
 
+def _lire_env(nom, defaut, conversion):
+    """
+    Lit une variable d'environnement et la convertit. Une valeur
+    absente, vide ou invalide laisse la valeur de config.json.
+    """
+    brut = os.getenv(nom, "").strip()
+    if not brut:
+        return defaut
+    try:
+        return conversion(brut)
+    except ValueError:
+        print(f"[CONFIG] {nom}={brut!r} invalide, valeur conservée : {defaut}")
+        return defaut
+
+
+def _entier_positif(texte):
+    valeur = int(texte)
+    if valeur <= 0:
+        raise ValueError(texte)
+    return valeur
+
+
+def _booleen(texte):
+    valeurs = {"true": True, "1": True, "oui": True,
+               "false": False, "0": False, "non": False}
+    if texte.lower() not in valeurs:
+        raise ValueError(texte)
+    return valeurs[texte.lower()]
+
+
+def _mode_defense(texte):
+    if texte.lower() not in ("passif", "actif"):
+        raise ValueError(texte)
+    return texte.lower()
+
+
+# Variable .env → (section, clé) de config.json, conversion
+VARIABLES_ENV = {
+    "MYSQL_HOST": ("database", "host", str),
+    "MYSQL_PORT": ("database", "port", _entier_positif),
+    "MYSQL_DATABASE": ("database", "nom", str),
+    "MYSQL_USER": ("database", "utilisateur", str),
+    "SEUIL_SCAN_PORTS": ("surveillance", "seuil_scan_ports", _entier_positif),
+    "FENETRE_SCAN_SECONDES": ("surveillance", "fenetre_temps_scan_secondes", _entier_positif),
+    "SEUIL_BRUTE_FORCE": ("surveillance", "seuil_brute_force", _entier_positif),
+    "FENETRE_BRUTE_FORCE_SECONDES": ("surveillance", "fenetre_temps_brute_force_secondes", _entier_positif),
+    "SEUIL_EXFILTRATION_MO": ("surveillance", "seuil_exfiltration_mo", _entier_positif),
+    "MODE_DEFENSE_DEFAUT": ("defense", "mode_defaut", _mode_defense),
+    "DUREE_BLOCAGE_MINUTES": ("defense", "duree_blocage_minutes", _entier_positif),
+    "BLOCAGE_PERMANENT_AUTORISE": ("defense", "blocage_permanent_autorise", _booleen),
+    "CONFIRMATION_REQUISE_MODE_ACTIF": ("defense", "confirmation_requise_mode_actif", _booleen),
+}
+
+
 def charger_configuration():
     """
-    Point d'entrée principal. Charge config.json, injecte le mot
-    de passe MySQL depuis .env, et résout la whitelist dynamique.
+    Point d'entrée principal. Charge config.json, applique les
+    valeurs du .env (prioritaires), et résout la whitelist dynamique.
 
     Retourne :
         dict : configuration complète prête à l'emploi
     """
     config = _charger_json()
 
-    # ── Injection des secrets depuis .env ───────────────────
+    # ── Le .env est prioritaire sur config.json ─────────────
     config["database"]["mot_de_passe"] = os.getenv("MYSQL_PASSWORD", "")
-    config["database"]["utilisateur"] = os.getenv(
-        "MYSQL_USER", config["database"]["utilisateur"]
-    )
+    for nom, (section, cle, conversion) in VARIABLES_ENV.items():
+        config[section][cle] = _lire_env(nom, config[section][cle], conversion)
 
     # ── Résolution de la whitelist automatique ──────────────
     config["defense"]["whitelist_automatique"] = _resoudre_whitelist(config)
@@ -144,4 +200,6 @@ CONFIG = charger_configuration()
 if __name__ == "__main__":
     # Test manuel : python config.py
     import pprint
-    pprint.pprint(CONFIG)
+    affichage = json.loads(json.dumps(CONFIG))
+    affichage["database"]["mot_de_passe"] = "********"
+    pprint.pprint(affichage)
