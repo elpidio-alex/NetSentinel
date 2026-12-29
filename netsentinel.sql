@@ -1,9 +1,6 @@
-"""
-Date : 11/07/2026
-Auteur : Elpidio Alexis AMOUSSOU
-Email : amoussouelpidioalexis@gmail.com
-
-"""
+-- Date : 11/07/2026
+-- Auteur : Elpidio Alexis AMOUSSOU
+-- Email : amoussouelpidioalexis@gmail.com
 
 -- =============================================================
 -- netsentinel.sql — Schéma de base de données NetSentinel
@@ -14,7 +11,7 @@ CREATE DATABASE IF NOT EXISTS netsentinel_db CHARACTER SET utf8mb4;
 USE netsentinel_db;
 
 -- ── Table des utilisateurs ─────────────────────────────────
-CREATE TABLE users (
+CREATE TABLE IF NOT EXISTS users (
     id INT AUTO_INCREMENT PRIMARY KEY,
     username VARCHAR(63) UNIQUE NOT NULL,
     email VARCHAR(127) UNIQUE NOT NULL,
@@ -23,7 +20,7 @@ CREATE TABLE users (
 );
 
 -- ── Table des sessions de surveillance ─────────────────────
-CREATE TABLE sessions (
+CREATE TABLE IF NOT EXISTS sessions (
     id INT AUTO_INCREMENT PRIMARY KEY,
     user_id INT NOT NULL,
     mode ENUM('passif', 'actif') DEFAULT 'passif',
@@ -33,7 +30,7 @@ CREATE TABLE sessions (
 );
 
 -- ── Table des alertes IDS ───────────────────────────────────
-CREATE TABLE alerts (
+CREATE TABLE IF NOT EXISTS alerts (
     id INT AUTO_INCREMENT PRIMARY KEY,
     session_id INT NOT NULL,
     ip_source VARCHAR(63) NOT NULL,
@@ -45,7 +42,7 @@ CREATE TABLE alerts (
 );
 
 -- ── Table des IP bloquées / blacklist ───────────────────────
-CREATE TABLE blocked_ips (
+CREATE TABLE IF NOT EXISTS blocked_ips (
     id INT AUTO_INCREMENT PRIMARY KEY,
     ip VARCHAR(63) UNIQUE NOT NULL,
     raison VARCHAR(255),
@@ -56,7 +53,7 @@ CREATE TABLE blocked_ips (
 );
 
 -- ── Table des ports détectés ─────────────────────────────────
-CREATE TABLE open_ports (
+CREATE TABLE IF NOT EXISTS open_ports (
     id INT AUTO_INCREMENT PRIMARY KEY,
     session_id INT NOT NULL,
     port INT NOT NULL,
@@ -67,14 +64,14 @@ CREATE TABLE open_ports (
 );
 
 -- ── Table whitelist (IP jamais bloquées) ────────────────────
-CREATE TABLE whitelist_ips (
+CREATE TABLE IF NOT EXISTS whitelist_ips (
     id INT AUTO_INCREMENT PRIMARY KEY,
     ip VARCHAR(63) UNIQUE NOT NULL,
     raison VARCHAR(255),
     added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE history_log (
+CREATE TABLE IF NOT EXISTS history_log (
     id INT AUTO_INCREMENT PRIMARY KEY,
     type ENUM('alerte', 'blocage', 'deblocage', 'connexion', 'inscription') NOT NULL,
     ip VARCHAR(63) NULL,
@@ -84,7 +81,7 @@ CREATE TABLE history_log (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE captured_packets (
+CREATE TABLE IF NOT EXISTS captured_packets (
     id INT AUTO_INCREMENT PRIMARY KEY,
     session_id INT NOT NULL,
     horodatage DATETIME NOT NULL,
