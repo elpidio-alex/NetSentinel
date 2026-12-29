@@ -198,7 +198,7 @@ class BlacklistView(tk.Frame):
             return
 
         resultat = self.defense.debloquer_ip(ip)
-        messagebox.showinfo("Déblocage", resultat["message"])
+        self._afficher_resultat(resultat)
         self.rafraichir_donnees()
 
     def _debloquer_tout(self):
@@ -209,12 +209,17 @@ class BlacklistView(tk.Frame):
             return
 
         resultat = self.defense.debloquer_tout()
-        messagebox.showinfo("Déblocage", resultat["message"])
+        self._afficher_resultat(resultat)
         self.rafraichir_donnees()
 
     # ─────────────────────────────────────────────────────────
     # Whitelist
     # ─────────────────────────────────────────────────────────
+    @staticmethod
+    def _afficher_resultat(resultat):
+        afficher = messagebox.showinfo if resultat["succes"] else messagebox.showerror
+        afficher("Déblocage", resultat["message"])
+
     def _ajouter_a_whitelist(self):
         ip = self.entree_ip_whitelist.get().strip()
         raison = self.entree_raison_whitelist.get().strip()
@@ -231,6 +236,7 @@ class BlacklistView(tk.Frame):
             self.label_whitelist_actuelle.config(
                 text="IP protégées : " + ", ".join(sorted(self.defense.whitelist))
             )
+            self.rafraichir_donnees()
         else:
             messagebox.showerror("Erreur", resultat["message"])
 

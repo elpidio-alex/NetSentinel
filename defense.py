@@ -18,6 +18,7 @@ Email : amoussouelpidioalexis@gmail.com
 # bloquée, même en mode actif, même par erreur d'appel.
 # =============================================================
 
+import ipaddress
 import subprocess
 import threading
 import time
@@ -29,6 +30,14 @@ from db import executer_requete, recuperer_un, recuperer_plusieurs
 from history_log import logger_blocage, logger_deblocage
 
 
+def normaliser_ip(ip):
+    """Retourne l'IP sous sa forme canonique, ou None si elle est invalide."""
+    try:
+        return str(ipaddress.ip_address(str(ip).strip()))
+    except ValueError:
+        return None
+
+
 class ModuleDefense:
     """
     Gère le blocage des IP et la coupure de connexions suspectes.
@@ -38,6 +47,11 @@ class ModuleDefense:
         resultat = defense.bloquer_ip("203.0.113.42", raison="Scan de ports",
                                         mode="actif", confirme_par_utilisateur=True)
     """
+
+    # Un seul thread de nettoyage pour toute l'application, même si
+    # plusieurs vues créent leur propre ModuleDefense
+    _nettoyage_lance = False
+    _verrou = threading.RLock()
 
     def __init__(self):
         self.mode_defaut = CONFIG["defense"]["mode_defaut"]
@@ -72,20 +86,40 @@ class ModuleDefense:
                 )
 
     def est_dans_whitelist(self, ip):
-        """Vérifie si une IP est protégée (jamais bloquable)."""
-        return ip in self.whitelist
+        """
+        Vérifie si une IP est protégée (jamais bloquable). La base est
+        consultée à chaque fois : une autre vue a pu ajouter l'IP.
+        """
+        ip = normaliser_ip(ip) or ip
+        if ip in self.whitelist:
+            return True
+        if recuperer_un("SELECT id FROM whitelist_ips WHERE ip = %s", (ip,)):
+            self.whitelist.add(ip)
+            return True
+        return False
 
     def ajouter_a_whitelist(self, ip, raison=""):
         """Ajoute manuellement une IP à la whitelist (ex: depuis blacklist_view.py)."""
-        if ip in self.whitelist:
+        ip_valide = normaliser_ip(ip)
+        if ip_valide is None:
+            return {"succes": False, "message": f"Adresse IP invalide : {ip}"}
+        ip = ip_valide
+
+        if self.est_dans_whitelist(ip):
             return {"succes": False, "message": "IP déjà dans la whitelist."}
 
-        executer_requete(
+        if not executer_requete(
             "INSERT INTO whitelist_ips (ip, raison) VALUES (%s, %s)",
-            (ip, raison), commit=True
-        )
+            (ip, raison[:255]), commit=True
+        ):
+            return {"succes": False, "message": "Enregistrement en base impossible."}
         self.whitelist.add(ip)
-        return {"succes": True, "message": f"{ip} ajoutée à la whitelist."}
+
+        # Une IP protégée ne doit pas rester bloquée
+        message = f"{ip} ajoutée à la whitelist."
+        if recuperer_un("SELECT id FROM blocked_ips WHERE ip = %s AND active = TRUE", (ip,)):
+            message += " " + self.debloquer_ip(ip)["message"]
+        return {"succes": True, "message": message}
 
     # ─────────────────────────────────────────────────────────
     # Blocage IP
@@ -106,7 +140,23 @@ class ModuleDefense:
             dict : {"succes": bool, "message": str}
         """
         mode = mode or self.mode_defaut
+        if mode not in ("passif", "actif"):
+            return {"succes": False, "message": f"Mode de blocage inconnu : {mode}"}
 
+        ip_valide = normaliser_ip(ip)
+        if ip_valide is None:
+            return {"succes": False, "message": f"Adresse IP invalide : {ip}"}
+        ip = ip_valide
+        adresse = ipaddress.ip_address(ip)
+        if adresse.is_loopback or adresse.is_multicast or adresse.is_unspecified \
+                or ip == "255.255.255.255":
+            return {"succes": False, "message": f"{ip} est une adresse réservée, blocage refusé."}
+
+        with self._verrou:
+            return self._bloquer_ip_valide(ip, raison, mode, confirme_par_utilisateur, permanent)
+
+    def _bloquer_ip_valide(self, ip, raison, mode, confirme_par_utilisateur, permanent):
+        """Suite de bloquer_ip(), une fois l'adresse et le mode contrôlés."""
         # ── Protection anti-auto-blocage (prioritaire, non contournable) ──
         if self.est_dans_whitelist(ip):
             return {
@@ -115,9 +165,10 @@ class ModuleDefense:
             }
 
         deja_bloquee = recuperer_un(
-            "SELECT id FROM blocked_ips WHERE ip = %s AND active = TRUE", (ip,)
+            "SELECT id, mode FROM blocked_ips WHERE ip = %s AND active = TRUE", (ip,)
         )
-        if deja_bloquee:
+        # Un blocage passif (simple log) peut être renforcé en blocage actif
+        if deja_bloquee and not (deja_bloquee["mode"] == "passif" and mode == "actif"):
             return {"succes": False, "message": f"{ip} est déjà bloquée."}
 
         # ── Mode actif : confirmation obligatoire ──
@@ -137,12 +188,23 @@ class ModuleDefense:
         if not permanent_effectif:
             date_expiration = datetime.now() + timedelta(minutes=self.duree_blocage_minutes)
 
-        executer_requete(
+        # La colonne ip est UNIQUE : une IP déjà débloquée a encore sa ligne,
+        # il faut la réactiver et non en insérer une seconde.
+        enregistre = executer_requete(
             """INSERT INTO blocked_ips (ip, raison, mode, expires_at, active)
-               VALUES (%s, %s, %s, %s, TRUE)""",
-            (ip, raison, mode, date_expiration),
+               VALUES (%s, %s, %s, %s, TRUE)
+               ON DUPLICATE KEY UPDATE
+                   raison = VALUES(raison), mode = VALUES(mode),
+                   expires_at = VALUES(expires_at), active = TRUE,
+                   blocked_at = CURRENT_TIMESTAMP""",
+            (ip, (raison or "")[:255], mode, date_expiration),
             commit=True
         )
+        if not enregistre:
+            # Sans trace en base, la règle ne serait jamais retirée
+            if mode == "actif":
+                self._supprimer_regle_pare_feu(ip)
+            return {"succes": False, "message": f"Blocage de {ip} annulé : enregistrement en base impossible."}
 
         logger_blocage(ip, mode, raison)
 
@@ -152,52 +214,74 @@ class ModuleDefense:
             "message": f"IP {ip} bloquée en mode {mode} ({type_message})."
         }
 
+    @staticmethod
+    def _netsh(*arguments):
+        """Exécute « netsh advfirewall firewall ... » et retourne le résultat."""
+        return subprocess.run(
+            ["netsh", "advfirewall", "firewall", *arguments],
+            capture_output=True, text=True, errors="replace", timeout=10
+        )
+
     def _appliquer_regle_pare_feu(self, ip):
         """
-        Ajoute une vraie règle de blocage Windows Firewall via netsh.
+        Bloque l'IP dans le pare-feu Windows, en entrée et en sortie
+        (la sortie est indispensable contre l'exfiltration).
         Nécessite les droits administrateur.
         """
         nom_regle = f"NetSentinel_Block_{ip}"
         try:
-            resultat = subprocess.run(
-                [
-                    "netsh", "advfirewall", "firewall", "add", "rule",
-                    f"name={nom_regle}",
-                    "dir=in", "action=block",
-                    f"remoteip={ip}"
-                ],
-                capture_output=True, text=True, timeout=10
-            )
-            if resultat.returncode == 0:
-                return {"succes": True, "message": "Règle pare-feu ajoutée."}
-            return {
-                "succes": False,
-                "message": f"Échec netsh (droits admin requis ?) : {resultat.stderr.strip()}"
-            }
+            for sens in ("in", "out"):
+                resultat = self._netsh(
+                    "add", "rule", f"name={nom_regle}",
+                    f"dir={sens}", "action=block", f"remoteip={ip}"
+                )
+                if resultat.returncode != 0:
+                    self._supprimer_regle_pare_feu(ip)
+                    detail = (resultat.stderr or resultat.stdout or "").strip()
+                    return {
+                        "succes": False,
+                        "message": f"Échec netsh (droits admin requis ?) : {detail}"
+                    }
+            return {"succes": True, "message": "Règles pare-feu ajoutées."}
         except Exception as e:
+            self._supprimer_regle_pare_feu(ip)
             return {"succes": False, "message": f"Erreur lors de l'appel netsh : {e}"}
 
     def _supprimer_regle_pare_feu(self, ip):
-        """Retire la règle Windows Firewall associée à une IP."""
+        """
+        Retire les règles Windows Firewall associées à une IP.
+
+        Retourne :
+            bool : True si plus aucune règle ne subsiste
+        """
         nom_regle = f"NetSentinel_Block_{ip}"
         try:
-            subprocess.run(
-                ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={nom_regle}"],
-                capture_output=True, text=True, timeout=10
-            )
+            if self._netsh("delete", "rule", f"name={nom_regle}").returncode == 0:
+                return True
+            # Code non nul : soit la règle n'existe pas, soit les droits
+            # manquent. « show » échoue seulement si elle n'existe pas.
+            return self._netsh("show", "rule", f"name={nom_regle}").returncode != 0
         except Exception:
-            pass
+            return False
 
     # ─────────────────────────────────────────────────────────
     # Déblocage
     # ─────────────────────────────────────────────────────────
     def debloquer_ip(self, ip):
-        """Débloque une IP spécifique (retire la règle pare-feu si présente)."""
-        self._supprimer_regle_pare_feu(ip)
-        executer_requete(
-            "UPDATE blocked_ips SET active = FALSE WHERE ip = %s AND active = TRUE",
-            (ip,), commit=True
-        )
+        """Débloque une IP spécifique (retire les règles pare-feu si présentes)."""
+        with self._verrou:
+            if not self._supprimer_regle_pare_feu(ip):
+                # L'IP reste « active » en base : elle est encore bloquée
+                return {
+                    "succes": False,
+                    "message": f"{ip} toujours bloquée : règle pare-feu non retirée "
+                               "(relancez l'application en administrateur)."
+                }
+            if not executer_requete(
+                "UPDATE blocked_ips SET active = FALSE WHERE ip = %s AND active = TRUE",
+                (ip,), commit=True
+            ):
+                return {"succes": False, "message": f"{ip} : mise à jour de la base impossible."}
         logger_deblocage(ip)
         return {"succes": True, "message": f"{ip} débloquée."}
 
@@ -207,18 +291,13 @@ class ModuleDefense:
         "Débloquer tout" dans blacklist_view.py (garde-fou manuel).
         """
         lignes = recuperer_plusieurs("SELECT ip FROM blocked_ips WHERE active = TRUE")
-        for ligne in lignes:
-            self._supprimer_regle_pare_feu(ligne["ip"])
+        echecs = [l["ip"] for l in lignes if not self.debloquer_ip(l["ip"])["succes"]]
 
-        executer_requete(
-            "UPDATE blocked_ips SET active = FALSE WHERE active = TRUE",
-            commit=True
-        )
-
-        for ligne in lignes:
-            logger_deblocage(ligne["ip"])
-
-        return {"succes": True, "message": f"{len(lignes)} IP débloquées."}
+        message = f"{len(lignes) - len(echecs)} IP débloquées."
+        if echecs:
+            message += (" Toujours bloquées (droits administrateur requis ?) : "
+                        + ", ".join(echecs))
+        return {"succes": not echecs, "message": message}
 
     def lister_ip_bloquees(self):
         """Retourne la liste des IP actuellement bloquées (pour blacklist_view.py)."""
@@ -231,9 +310,18 @@ class ModuleDefense:
     # ─────────────────────────────────────────────────────────
     def _demarrer_nettoyage_automatique(self):
         """Lance un thread daemon qui débloque automatiquement les IP expirées."""
+        with ModuleDefense._verrou:
+            if ModuleDefense._nettoyage_lance:
+                return
+            ModuleDefense._nettoyage_lance = True
+
         def boucle():
             while True:
-                self._nettoyer_blocages_expires()
+                try:
+                    self._nettoyer_blocages_expires()
+                except Exception as e:
+                    # Le thread doit survivre, sinon plus rien n'expire
+                    print(f"[DEFENSE] Nettoyage des blocages : {e}")
                 time.sleep(30)
 
         thread = threading.Thread(target=boucle, daemon=True)
