@@ -228,9 +228,15 @@ class HistoryView(tk.Frame):
             """SELECT id, started_at, ended_at
                FROM sessions
                WHERE user_id = %s AND started_at >= %s
+                 -- pas au-delà de la connexion suivante de cet utilisateur
+                 AND started_at < COALESCE(
+                     (SELECT MIN(created_at) FROM history_log
+                      WHERE type = 'connexion' AND user_id = %s AND created_at > %s),
+                     '2038-01-01')
                ORDER BY started_at ASC
                LIMIT 1""",
-            (evenement.get("user_id"), evenement.get("created_at"))
+            (evenement.get("user_id"), evenement.get("created_at"),
+             evenement.get("user_id"), evenement.get("created_at"))
         )
 
         if not sessions:

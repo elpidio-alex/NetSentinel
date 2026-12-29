@@ -35,17 +35,20 @@ class ProfileView(tk.Frame):
         profile_view.pack(fill="both", expand=True)
     """
 
-    def __init__(self, parent, utilisateur, on_deconnexion):
+    def __init__(self, parent, utilisateur, on_deconnexion, on_profil_modifie=None):
         """
         Paramètres :
             parent : conteneur Tkinter parent
             utilisateur (dict) : {"id", "username", "email"} — retourné par auth.py
             on_deconnexion (callable) : appelé après confirmation de déconnexion
                 (remonte jusqu'à app.py pour réafficher l'écran de login)
+            on_profil_modifie (callable|None) : appelé après un changement
+                de nom ou d'email (met à jour la barre latérale)
         """
         super().__init__(parent)
         self.utilisateur = utilisateur
         self.on_deconnexion = on_deconnexion
+        self.on_profil_modifie = on_profil_modifie
 
         self._construire_interface()
         self.appliquer_theme()
@@ -71,6 +74,9 @@ class ProfileView(tk.Frame):
         self.scrollbar.pack(side="right", fill="y")
 
         self.canvas.bind_all("<MouseWheel>", self._defiler_molette)
+        # bind_all survit à la vue : sans ceci, erreur à chaque coup de
+        # molette après une déconnexion
+        self.canvas.bind("<Destroy>", lambda e: self.canvas.unbind_all("<MouseWheel>"))
 
         # ── Titre ─────────────────────────────────────────────
         self.label_titre = tk.Label(self.conteneur, text="👤 Mon profil", anchor="w")
@@ -151,7 +157,8 @@ class ProfileView(tk.Frame):
         self.bouton_deconnexion.pack(anchor="w", padx=30, pady=(0, 30))
 
     def _defiler_molette(self, event):
-        self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+        if self.canvas.winfo_ismapped():
+            self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
 
     # ─────────────────────────────────────────────────────────
     # Rafraîchissement des données
@@ -239,6 +246,8 @@ class ProfileView(tk.Frame):
         if resultat["succes"]:
             self.utilisateur["username"] = resultat["user"]["username"]
             self.utilisateur["email"] = resultat["user"]["email"]
+            if self.on_profil_modifie is not None:
+                self.on_profil_modifie()
             messagebox.showinfo("Profil mis à jour", resultat["message"])
         else:
             messagebox.showerror("Erreur", resultat["message"])

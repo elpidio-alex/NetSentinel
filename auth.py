@@ -17,9 +17,24 @@ Email : amoussouelpidioalexis@gmail.com
 # journalisées dans history_log.
 # =============================================================
 
+import re
+
 import bcrypt
 from db import executer_requete, recuperer_un
 from history_log import logger_connexion, logger_inscription
+
+
+FORMAT_EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+
+
+def _erreur_mot_de_passe(mot_de_passe):
+    """Retourne un message si le mot de passe est refusé, sinon None."""
+    if len(mot_de_passe) < 8:
+        return "Le mot de passe doit contenir au moins 8 caractères."
+    if len(mot_de_passe.encode("utf-8")) > 72:
+        # Limite de bcrypt : au-delà, la fin serait ignorée ou refusée
+        return "Le mot de passe est trop long (72 octets maximum)."
+    return None
 
 
 def hacher_mot_de_passe(mot_de_passe):
@@ -116,8 +131,12 @@ def inscrire_utilisateur(username, email, mot_de_passe):
     if not username or not email or not mot_de_passe:
         return {"succes": False, "message": "Tous les champs sont requis.", "user_id": None}
 
-    if len(mot_de_passe) < 8:
-        return {"succes": False, "message": "Le mot de passe doit contenir au moins 8 caractères.", "user_id": None}
+    if not FORMAT_EMAIL.fullmatch(email):
+        return {"succes": False, "message": "Adresse email invalide.", "user_id": None}
+
+    erreur = _erreur_mot_de_passe(mot_de_passe)
+    if erreur:
+        return {"succes": False, "message": erreur, "user_id": None}
 
     if utilisateur_existe(username=username):
         return {"succes": False, "message": "Ce nom d'utilisateur est déjà pris.", "user_id": None}
@@ -189,6 +208,9 @@ def modifier_profil(user_id, nouveau_username, nouvel_email):
     if not nouveau_username or not nouvel_email:
         return {"succes": False, "message": "Tous les champs sont requis.", "user": None}
 
+    if not FORMAT_EMAIL.fullmatch(nouvel_email):
+        return {"succes": False, "message": "Adresse email invalide.", "user": None}
+
     if utilisateur_existe(username=nouveau_username, exclure_id=user_id):
         return {"succes": False, "message": "Ce nom d'utilisateur est déjà pris.", "user": None}
 
@@ -223,8 +245,9 @@ def modifier_mot_de_passe(user_id, ancien_mot_de_passe, nouveau_mot_de_passe):
     if not ancien_mot_de_passe or not nouveau_mot_de_passe:
         return {"succes": False, "message": "Tous les champs sont requis."}
 
-    if len(nouveau_mot_de_passe) < 8:
-        return {"succes": False, "message": "Le nouveau mot de passe doit contenir au moins 8 caractères."}
+    erreur = _erreur_mot_de_passe(nouveau_mot_de_passe)
+    if erreur:
+        return {"succes": False, "message": erreur}
 
     utilisateur = recuperer_un(
         "SELECT password_hash FROM users WHERE id = %s", (user_id,)
@@ -245,12 +268,3 @@ def modifier_mot_de_passe(user_id, ancien_mot_de_passe, nouveau_mot_de_passe):
     if succes:
         return {"succes": True, "message": "Mot de passe modifié avec succès."}
     return {"succes": False, "message": "Erreur lors du changement de mot de passe."}
-
-
-if __name__ == "__main__":
-    # Test manuel : python auth.py
-    resultat = inscrire_utilisateur("test_admin", "test@netsentinel.local", "motdepasse123")
-    print(resultat)
-
-    connexion = connecter_utilisateur("test_admin", "motdepasse123")
-    print(connexion)

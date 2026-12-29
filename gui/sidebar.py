@@ -157,6 +157,11 @@ class Sidebar(tk.Frame):
     # ─────────────────────────────────────────────────────────
     # Navigation
     # ─────────────────────────────────────────────────────────
+    def mettre_a_jour_utilisateur(self):
+        """Réaffiche le nom après une modification du profil."""
+        if not self._replie:
+            self.label_username.config(text=f"👤  {self.utilisateur.get('username', '')}")
+
     def _selectionner(self, nom_vue):
         self._derniere_selection = nom_vue
         self.on_navigation(nom_vue)

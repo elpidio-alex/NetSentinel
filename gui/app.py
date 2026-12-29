@@ -22,6 +22,7 @@ from tkinter import messagebox
 from gui import theme
 from gui.login_view import LoginView
 from gui.main_view import MainView
+from config import BASE_DIR
 from db import tester_connexion
 
 
@@ -40,7 +41,7 @@ class App:
     def __init__(self):
         self.root = tk.Tk()
         try:
-            self.root.iconbitmap("assets/netsentinel.ico")
+            self.root.iconbitmap(str(BASE_DIR / "assets" / "netsentinel.ico"))
         except Exception:
             pass
         self.root.title("NetSentinel — Surveillance réseau et défense automatisée")

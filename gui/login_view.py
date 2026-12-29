@@ -13,6 +13,7 @@ Email : amoussouelpidioalexis@gmail.com
 import tkinter as tk
 from tkinter import messagebox
 
+from config import BASE_DIR
 from gui import theme
 from auth import connecter_utilisateur, inscrire_utilisateur
 
@@ -50,7 +51,7 @@ class LoginView(tk.Frame):
         # Logo
         if PIL_DISPONIBLE:
             try:
-                img = Image.open("assets/logo.png").convert("RGBA")
+                img = Image.open(BASE_DIR / "assets" / "logo.png").convert("RGBA")
                 img = img.resize((250, 320), Image.LANCZOS)
                 self._photo_logo = ImageTk.PhotoImage(img)
                 self.label_logo_img = tk.Label(

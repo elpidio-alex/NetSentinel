@@ -80,7 +80,8 @@ class MainView(tk.Frame):
         self._sous_vues["history"] = HistoryView(self.zone_contenu, utilisateur=self.utilisateur)
         self._sous_vues["profile"] = ProfileView(
             self.zone_contenu, utilisateur=self.utilisateur,
-            on_deconnexion=self.on_deconnexion
+            on_deconnexion=self.on_deconnexion,
+            on_profil_modifie=self.sidebar.mettre_a_jour_utilisateur
         )
 
     # ─────────────────────────────────────────────────────────
