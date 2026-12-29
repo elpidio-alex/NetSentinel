@@ -50,7 +50,7 @@ pip install -r requirements.txt
 copy .env.example .env
 ```
 
-Éditez `.env` avec vos identifiants MySQL et vos seuils de détection.
+Éditez `.env` avec vos identifiants MySQL et vos seuils de détection. Les valeurs du `.env` sont prioritaires sur celles de `config.json`.
 
 ### 4. Initialiser la base de données
 
@@ -95,6 +95,7 @@ netsentinel/
 │   ├── history_view.py      # Historique des événements
 │   └── profile_view.py      # Profil utilisateur
 │
+├── tests/                   # Tests automatisés
 ├── netsentinel.sql          # Schéma de base de données
 ├── requirements.txt         # Dépendances Python
 ├── .env.example             # Template de configuration
@@ -112,7 +113,15 @@ netsentinel/
 | Brute-force | ≥ N tentatives SYN vers un port sensible (SSH, RDP, FTP…) | `critique` |
 | Exfiltration | Volume de données sortantes anormal vers une IP destination | `critique` |
 
-Les seuils sont configurables dans `.env`.
+Les seuils sont configurables dans `.env`. Seules les ouvertures de connexion sont comptées (pas les réponses des serveurs), et l'exfiltration ne concerne que le trafic du réseau local vers Internet. Une même menace est signalée au plus une fois par minute.
+
+## 🧪 Tests
+
+```bash
+python -m unittest discover tests
+```
+
+Les tests n'utilisent ni MySQL ni le pare-feu.
 
 ---
 
@@ -128,7 +137,7 @@ MoteurIDS ──── Alerte ──── DB (alerts) ──── AlertsView
 ▼
 ModuleDefense
 ├── Mode passif : log uniquement
-└── Mode actif  : règle netsh advfirewall (droits admin requis)
+└── Mode actif  : règles netsh advfirewall, entrée + sortie (droits admin requis)
 
 La **whitelist** est vérifiée en priorité absolue — aucune IP whitelistée ne peut être bloquée, même en mode actif.
 
