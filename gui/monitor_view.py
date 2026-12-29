@@ -19,14 +19,15 @@ Email : amoussouelpidioalexis@gmail.com
 # l'arrêt de la capture.
 # =============================================================
 
+import queue
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, messagebox
 from datetime import datetime
 
 from gui import theme
 from sniffer import Sniffer
 from ids_engine import MoteurIDS
-from db import executer_requete, executer_requete_rapide
+from db import executer_requete, EcrivainPaquets
 
 
 class MonitorView(tk.Frame):
@@ -38,6 +39,7 @@ class MonitorView(tk.Frame):
         monitor_view.pack(fill="both", expand=True)
     """
 
+    MAX_PAQUETS_PAR_CYCLE = 1000  # au-delà, le reste attend le cycle suivant
     INTERVALLE_RAFRAICHISSEMENT_MS = 300  # fréquence de lecture de la file de paquets
 
     def __init__(self, parent, utilisateur):
@@ -46,6 +48,7 @@ class MonitorView(tk.Frame):
 
         self.sniffer = None
         self.moteur_ids = None
+        self.ecrivain = None
         self.session_id = None
         self.capture_active = False
         self._tache_rafraichissement = None
@@ -146,7 +149,23 @@ class MonitorView(tk.Frame):
             commit=True,
             retour_id=True
         )
+        if not self.session_id:
+            self.session_id = None
+            messagebox.showerror(
+                "Base de données",
+                "Impossible de créer la session de surveillance.\n"
+                "Vérifiez que MySQL est démarré."
+            )
+            return
 
+        # Chaque capture est une nouvelle session : on repart de zéro
+        self.compteurs_protocole = {"tcp": 0, "udp": 0, "autre": 0}
+        self.total_paquets = 0
+        for carte in self._cartes_protocole.values():
+            carte["valeur"].config(text="0")
+        self.tableau_paquets.delete(*self.tableau_paquets.get_children())
+
+        self.ecrivain = EcrivainPaquets()
         self.moteur_ids = MoteurIDS(session_id=self.session_id)
         self.sniffer = Sniffer()
         self.sniffer.demarrer()
@@ -157,14 +176,26 @@ class MonitorView(tk.Frame):
 
         self._planifier_rafraichissement()
 
-    def _arreter_capture(self):
-        """Arrête le sniffer, annule le rafraîchissement, clôture la session."""
+    def _arreter_capture(self, widgets_presents=True):
+        """
+        Arrête le sniffer, traite les paquets restants et clôture la session.
+
+        Paramètres :
+            widgets_presents (bool) : False pendant la destruction de la
+                vue — les widgets enfants n'existent déjà plus
+        """
         if self.sniffer is not None:
             self.sniffer.arreter()
 
         if self._tache_rafraichissement is not None:
             self.after_cancel(self._tache_rafraichissement)
             self._tache_rafraichissement = None
+
+        # Paquets capturés mais pas encore lus : ils comptent aussi
+        self._lire_file_paquets(limite=None, afficher=widgets_presents)
+        if self.ecrivain is not None:
+            self.ecrivain.terminer()
+            self.ecrivain = None
 
         if self.session_id is not None:
             executer_requete(
@@ -174,6 +205,8 @@ class MonitorView(tk.Frame):
             )
 
         self.capture_active = False
+        if not widgets_presents:
+            return
         self.bouton_capture.config(text="▶ Démarrer la capture")
         self.label_statut.config(text="● Arrêtée")
 
@@ -184,18 +217,32 @@ class MonitorView(tk.Frame):
         s'arrêtent proprement plutôt que de continuer en arrière-plan.
         """
         if event.widget is self and self.capture_active:
-            self._arreter_capture()
+            self._arreter_capture(widgets_presents=False)
 
     # ─────────────────────────────────────────────────────────
     # Boucle de lecture de la file de paquets (thread-safe via after())
     # ─────────────────────────────────────────────────────────
     def _planifier_rafraichissement(self):
         self._lire_file_paquets()
+
+        if self.sniffer is not None and self.sniffer.erreur:
+            erreur = self.sniffer.erreur
+            self._tache_rafraichissement = None
+            self._arreter_capture()
+            self._appliquer_couleur_statut()
+            messagebox.showerror(
+                "Capture impossible",
+                f"La capture réseau s'est arrêtée :\n{erreur}\n\n"
+                "Vérifiez que Npcap est installé et que l'application "
+                "est lancée en administrateur."
+            )
+            return
+
         self._tache_rafraichissement = self.after(
             self.INTERVALLE_RAFRAICHISSEMENT_MS, self._planifier_rafraichissement
         )
 
-    def _lire_file_paquets(self):
+    def _lire_file_paquets(self, limite=MAX_PAQUETS_PAR_CYCLE, afficher=True):
         """
         Vide la file de paquets remplie par Sniffer (thread séparé) et
         traite chaque paquet : affichage dans le tableau + analyse IDS.
@@ -205,14 +252,18 @@ class MonitorView(tk.Frame):
         if self.sniffer is None:
             return
 
-        while True:
+        traites = 0
+        while limite is None or traites < limite:
             try:
                 paquet_info = self.sniffer.file_paquets.get_nowait()
-            except Exception:
+            except queue.Empty:
                 break
+            if afficher:
+                self._afficher_paquet(paquet_info)
             self._traiter_paquet(paquet_info)
+            traites += 1
 
-    def _traiter_paquet(self, info):
+    def _afficher_paquet(self, info):
         """
         Paramètres :
             info (dict) : format produit par Sniffer._traiter_paquet()
@@ -245,14 +296,11 @@ class MonitorView(tk.Frame):
         self.total_paquets += 1
         self._cartes_protocole[protocole]["valeur"].config(text=str(self.compteurs_protocole[protocole]))
 
+    def _traiter_paquet(self, info):
+        """Enregistre le paquet (thread d'écriture) puis l'analyse."""
         # ── Sauvegarde en base ────────────────────────────────
-        # ── Sauvegarde en base ────────────────────────────────
-        if self.session_id is not None:
-            executer_requete_rapide(
-                """INSERT INTO captured_packets
-                (session_id, horodatage, ip_source, ip_destination,
-                    protocole, port_source, port_destination, taille, flags_tcp)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+        if self.ecrivain is not None:
+            self.ecrivain.ajouter(
                 (
                     self.session_id,
                     info.get("horodatage"),
@@ -270,8 +318,8 @@ class MonitorView(tk.Frame):
         if self.moteur_ids is not None:
             self.moteur_ids.analyser_paquet(info)
 
-        # ─────────────────────────────────────────────────────────
-        # Statut visuel
+    # ─────────────────────────────────────────────────────────
+    # Statut visuel
     # ─────────────────────────────────────────────────────────
     def _appliquer_couleur_statut(self):
         couleurs = theme.get_colors()

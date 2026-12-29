@@ -28,7 +28,7 @@ def _enregistrer(type_evenement, description, ip=None, username=None, user_id=No
     executer_requete(
         """INSERT INTO history_log (type, ip, description, username, user_id)
            VALUES (%s, %s, %s, %s, %s)""",
-        (type_evenement, ip, description, username, user_id),
+        (type_evenement, ip, description[:255], username, user_id),
         commit=True
     )
 

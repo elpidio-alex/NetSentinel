@@ -10,21 +10,27 @@ Email : amoussouelpidioalexis@gmail.com
 # Outil de surveillance réseau et défense automatisée
 # =============================================================
 
+import queue
+import threading
+
 import mysql.connector
 from mysql.connector import Error
 from config import CONFIG
 
 # ── Connexion persistante pour les insertions en masse ───────
-# Utilisée uniquement par executer_requete_rapide() pendant la
+# Utilisée uniquement par executer_lot() pendant la
 # capture réseau (évite d'ouvrir une nouvelle connexion SSL
 # pour chaque paquet, ce qui bloquait le thread Tkinter).
 _connexion_persistante = None
 
 
+HOTES_LOCAUX = {"localhost", "127.0.0.1", "::1"}
+
+
 def obtenir_connexion():
     """
     Ouvre et retourne une nouvelle connexion MySQL vers netsentinel_db.
-    SSL désactivé (connexion locale uniquement).
+    SSL n'est désactivé que si le serveur est sur cette machine.
     """
     try:
         connexion = mysql.connector.connect(
@@ -33,7 +39,7 @@ def obtenir_connexion():
             database=CONFIG["database"]["nom"],
             user=CONFIG["database"]["utilisateur"],
             password=CONFIG["database"]["mot_de_passe"],
-            ssl_disabled=True,
+            ssl_disabled=CONFIG["database"]["host"] in HOTES_LOCAUX,
             use_pure=True
         )
         return connexion
@@ -61,12 +67,13 @@ def executer_requete(requete, valeurs=None, commit=False, retour_id=False):
     """
     Exécute une requête SQL générique (INSERT/UPDATE/DELETE).
     Ouvre et ferme une connexion à chaque appel — ne pas utiliser
-    pendant la boucle de capture (utiliser executer_requete_rapide).
+    pendant la boucle de capture (utiliser EcrivainPaquets).
     """
     connexion = obtenir_connexion()
     if connexion is None:
         return False
 
+    curseur = None
     try:
         curseur = connexion.cursor()
         curseur.execute(requete, valeurs or ())
@@ -79,33 +86,78 @@ def executer_requete(requete, valeurs=None, commit=False, retour_id=False):
         print(f"[ERREUR DB] Requête échouée : {e}")
         return False
     finally:
-        curseur.close()
+        if curseur is not None:
+            curseur.close()
         connexion.close()
 
 
-def executer_requete_rapide(requete, valeurs=None):
+def executer_lot(requete, lignes):
     """
-    Variante d'executer_requete utilisant la connexion persistante.
-    Conçue pour les insertions à haute fréquence (un paquet toutes
-    les ~300ms ou moins) sans overhead SSL à chaque appel.
-    Pas de retour_id — uniquement pour INSERT sans besoin du lastrowid.
+    Insère plusieurs lignes en une seule transaction, via la connexion
+    persistante. Réservée au thread d'écriture des paquets (voir
+    EcrivainPaquets) : une connexion MySQL ne se partage pas.
     """
+    global _connexion_persistante
     connexion = obtenir_connexion_persistante()
     if connexion is None:
         return False
 
     try:
         curseur = connexion.cursor()
-        curseur.execute(requete, valeurs or ())
+        curseur.executemany(requete, lignes)
         connexion.commit()
         curseur.close()
         return True
     except Error as e:
-        print(f"[ERREUR DB] Requête rapide échouée : {e}")
+        print(f"[ERREUR DB] Insertion par lot échouée : {e}")
         # Connexion peut être corrompue — on la réinitialise
-        global _connexion_persistante
+        try:
+            connexion.close()
+        except Error:
+            pass
         _connexion_persistante = None
         return False
+
+
+class EcrivainPaquets:
+    """
+    Enregistre les paquets capturés depuis un thread dédié, par lots,
+    pour que la base ne ralentisse jamais l'interface.
+    """
+
+    TAILLE_LOT = 500
+    REQUETE = """INSERT INTO captured_packets
+        (session_id, horodatage, ip_source, ip_destination,
+         protocole, port_source, port_destination, taille, flags_tcp)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)"""
+
+    def __init__(self):
+        self._file = queue.Queue()
+        self._thread = threading.Thread(target=self._boucle, daemon=True)
+        self._thread.start()
+
+    def ajouter(self, ligne):
+        self._file.put(ligne)
+
+    def terminer(self, delai=5):
+        """Écrit ce qui reste puis arrête le thread (attend au plus `delai` s)."""
+        self._file.put(None)
+        self._thread.join(delai)
+
+    def _boucle(self):
+        fini = False
+        while not fini:
+            lot = [self._file.get()]
+            while len(lot) < self.TAILLE_LOT:
+                try:
+                    lot.append(self._file.get_nowait())
+                except queue.Empty:
+                    break
+            if None in lot:
+                fini = True
+                lot = [ligne for ligne in lot if ligne is not None]
+            if lot:
+                executer_lot(self.REQUETE, lot)
 
 
 def recuperer_un(requete, valeurs=None):
@@ -116,6 +168,7 @@ def recuperer_un(requete, valeurs=None):
     if connexion is None:
         return None
 
+    curseur = None
     try:
         curseur = connexion.cursor(dictionary=True)
         curseur.execute(requete, valeurs or ())
@@ -124,7 +177,8 @@ def recuperer_un(requete, valeurs=None):
         print(f"[ERREUR DB] Requête échouée : {e}")
         return None
     finally:
-        curseur.close()
+        if curseur is not None:
+            curseur.close()
         connexion.close()
 
 
@@ -136,6 +190,7 @@ def recuperer_plusieurs(requete, valeurs=None):
     if connexion is None:
         return []
 
+    curseur = None
     try:
         curseur = connexion.cursor(dictionary=True)
         curseur.execute(requete, valeurs or ())
@@ -144,7 +199,8 @@ def recuperer_plusieurs(requete, valeurs=None):
         print(f"[ERREUR DB] Requête échouée : {e}")
         return []
     finally:
-        curseur.close()
+        if curseur is not None:
+            curseur.close()
         connexion.close()
 
 
